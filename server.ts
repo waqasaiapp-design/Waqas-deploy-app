@@ -11,6 +11,7 @@ import { reconcileRuntimeOnStartup } from './src/server/dockerEngine.ts';
 import { isOriginAllowed, verifyCsrfForCookies } from './src/server/middleware.ts';
 import { startWorkerLoop } from './src/server/queue.ts';
 import adminRoutes from './src/server/routes/admin.ts';
+import aiRoutes from './src/server/routes/ai.ts';
 import authRoutes from './src/server/routes/auth.ts';
 import databaseRoutes from './src/server/routes/databases.ts';
 import deploymentRoutes from './src/server/routes/deployments.ts';
@@ -85,6 +86,7 @@ async function startServer() {
   app.use('/api/admin', adminRoutes);
   app.use('/api/system', systemRoutes);
   app.use('/api/zip', zipRoutes);
+  app.use('/api/ai', aiRoutes);
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'waqas-cloud-api', timestamp: new Date().toISOString() });

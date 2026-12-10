@@ -8,6 +8,7 @@ import {
   Loader2,
   RefreshCw,
   RotateCw,
+  Sparkles,
   Terminal,
   X,
 } from 'lucide-react';
@@ -18,12 +19,16 @@ import { StatusLabel } from './StatusLabel';
 interface DeploymentsHistoryViewProps {
   user: User;
   isOnline: boolean;
+  refreshSignal?: number;
+  onAskAi?: (serviceId: string, prompt?: string) => void;
   onOpenService: (serviceId: string) => void;
 }
 
 export const DeploymentsHistoryView: React.FC<DeploymentsHistoryViewProps> = ({
   user,
   isOnline,
+  refreshSignal = 0,
+  onAskAi,
   onOpenService,
 }) => {
   const canWrite = user.role !== 'viewer';
@@ -57,7 +62,7 @@ export const DeploymentsHistoryView: React.FC<DeploymentsHistoryViewProps> = ({
 
   useEffect(() => {
     loadDeployments();
-  }, [loadDeployments]);
+  }, [loadDeployments, refreshSignal]);
 
   const handleRedeploy = async (dep: Deployment) => {
     setRedeployingId(dep.id);
@@ -270,6 +275,22 @@ export const DeploymentsHistoryView: React.FC<DeploymentsHistoryViewProps> = ({
                             <Terminal className="h-3 w-3" />
                             <span>Logs</span>
                           </button>
+                          {onAskAi && dep.status === 'failed' && (
+                            <button
+                              type="button"
+                              disabled={!isOnline}
+                              onClick={() =>
+                                onAskAi(
+                                  dep.service_id,
+                                  `Deployment ${dep.id} failed (${dep.error_message || 'check logs'}). Inspect logs and workspace files, fix the root cause, and trigger a real redeploy.`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-violet-200 hover:bg-violet-500/25 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Sparkles className="h-3 w-3 text-violet-400" />
+                              <span>Fix with AI</span>
+                            </button>
+                          )}
                           {canWrite && (
                             <button
                               type="button"
@@ -326,6 +347,24 @@ export const DeploymentsHistoryView: React.FC<DeploymentsHistoryViewProps> = ({
               {selectedLogs.build_logs || 'No logs recorded for this deployment.'}
             </pre>
             <div className="mt-4 flex justify-end gap-2">
+              {onAskAi && selectedLogs.status === 'failed' && (
+                <button
+                  type="button"
+                  disabled={!isOnline}
+                  onClick={() => {
+                    const dep = selectedLogs;
+                    setSelectedLogs(null);
+                    onAskAi(
+                      dep.service_id,
+                      `Deployment ${dep.id} failed (${dep.error_message || 'check logs'}). Diagnose the root cause, apply a real fix, and redeploy.`
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/15 px-4 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 disabled:opacity-50 cursor-pointer"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+                  <span>Fix with AI</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

@@ -309,6 +309,20 @@ CREATE TABLE IF NOT EXISTS worker_heartbeats (
   redis_connected INTEGER NOT NULL DEFAULT 0,
   last_seen_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS ai_messages (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  service_id TEXT,
+  project_id TEXT,
+  role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+  content TEXT NOT NULL,
+  actions_json TEXT DEFAULT '[]',
+  model TEXT DEFAULT 'gemini-4-hydrogen',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_messages_user_service ON ai_messages(user_id, service_id, created_at);
 `;
 
 const DEFAULT_SETTINGS: Array<[string, string]> = [

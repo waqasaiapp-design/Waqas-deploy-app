@@ -16,6 +16,7 @@ const RESERVED_CONTROL_PLANE_API_PREFIXES = [
   '/api/admin',
   '/api/system',
   '/api/zip',
+  '/api/ai',
 ];
 
 function escapeHtml(value: string): string {

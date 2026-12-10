@@ -15,10 +15,12 @@ import {
   Menu,
   RefreshCw,
   Shield,
+  Sparkles,
   User as UserIcon,
   WifiOff,
   X,
 } from 'lucide-react';
+import { AiAssistantPanel, AiLaunchRequest } from './components/AiAssistantPanel';
 import { AuthScreen } from './components/AuthScreen';
 import { AdminView } from './components/AdminView';
 import { DatabasesView } from './components/DatabasesView';
@@ -60,6 +62,9 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [infraStatus, setInfraStatus] = useState<InfraStatus | null>(null);
   const [githubRedirectNotice, setGithubRedirectNotice] = useState<string | null>(null);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiLaunchRequest, setAiLaunchRequest] = useState<AiLaunchRequest | null>(null);
+  const [serviceRefreshTick, setServiceRefreshTick] = useState(0);
   const isOnline = useOnlineStatus();
 
   const verifySession = useCallback(async () => {
@@ -228,6 +233,18 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
+  const openAiAssistant = (opts?: { serviceId?: string | null; prompt?: string; autoApplyFixes?: boolean }) => {
+    setAiOpen(true);
+    if (opts?.prompt || opts?.serviceId !== undefined) {
+      setAiLaunchRequest({
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        serviceId: opts?.serviceId ?? (route.view === 'service' ? route.serviceId : null),
+        prompt: opts?.prompt,
+        autoApplyFixes: opts?.autoApplyFixes,
+      });
+    }
+  };
+
   const breadcrumbLabel = (() => {
     switch (route.view) {
       case 'overview':
@@ -337,7 +354,16 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => openAiAssistant()}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 whitespace-nowrap shrink-0 cursor-pointer"
+              title="Open WAQAS CLOUD AI Assistant"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+              <span className="hidden xs:inline sm:inline">AI Fixer</span>
+            </button>
             <PWAInstallButton compact />
             <button
               type="button"
@@ -403,6 +429,10 @@ export default function App() {
               serviceId={route.serviceId}
               user={user}
               isOnline={isOnline}
+              refreshSignal={serviceRefreshTick}
+              onAskAi={(sid, prompt) =>
+                openAiAssistant({ serviceId: sid, prompt, autoApplyFixes: user.role !== 'viewer' })
+              }
               onBack={(projectId) =>
                 projectId
                   ? setRoute({ view: 'project', projectId })
@@ -415,6 +445,10 @@ export default function App() {
             <DeploymentsHistoryView
               user={user}
               isOnline={isOnline}
+              refreshSignal={serviceRefreshTick}
+              onAskAi={(sid, prompt) =>
+                openAiAssistant({ serviceId: sid, prompt, autoApplyFixes: user.role !== 'viewer' })
+              }
               onOpenService={(serviceId) => setRoute({ view: 'service', serviceId })}
             />
           )}
@@ -510,6 +544,18 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Railway-style Global AI Assistant Drawer */}
+      <AiAssistantPanel
+        open={aiOpen}
+        user={user}
+        isOnline={isOnline}
+        defaultServiceId={route.view === 'service' ? route.serviceId : null}
+        launchRequest={aiLaunchRequest}
+        onClose={() => setAiOpen(false)}
+        onServiceMutated={() => setServiceRefreshTick((t) => t + 1)}
+        onOpenService={(serviceId) => setRoute({ view: 'service', serviceId })}
+      />
     </div>
   );
 }

@@ -378,3 +378,24 @@ export interface AuditLog {
   ip_address: string;
   created_at: string;
 }
+
+export interface AiAppliedAction {
+  tool: string;
+  category: 'inspect' | 'fix';
+  serviceId?: string;
+  summary: string;
+  ok: boolean;
+  detail?: string;
+  timestamp: string;
+}
+
+export interface AiChatMessage {
+  id: string;
+  serviceId: string | null;
+  projectId: string | null;
+  role: 'user' | 'assistant';
+  content: string;
+  actions: AiAppliedAction[];
+  model?: string;
+  createdAt: string;
+}
