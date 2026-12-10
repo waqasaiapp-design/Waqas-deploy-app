@@ -1,0 +1,17 @@
+# WAQAS CLOUD — Production Caddy Reverse Proxy Configuration
+# Streams requests without enforcing an artificial body size cap and handles automatic HTTPS.
+
+{
+    # Uncomment for production ACME certificates:
+    # email admin@yourdomain.com
+}
+
+:80 {
+    reverse_proxy 127.0.0.1:3000 {
+        flush_interval -1
+        transport http {
+            read_timeout 60m
+            write_timeout 60m
+        }
+    }
+}

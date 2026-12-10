@@ -1,0 +1,99 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: waqas-cloud-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: waqas_cloud
+      POSTGRES_USER: waqas_cloud
+      POSTGRES_PASSWORD: ${PGPASSWORD:-waqas_dev_password_change_me}
+    ports:
+      - "5432:5432"
+    volumes:
+      - waqas_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U waqas_cloud -d waqas_cloud"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: waqas-cloud-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - waqas_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: waqas-cloud-web
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: waqas_cloud
+      PGPASSWORD: ${PGPASSWORD:-waqas_dev_password_change_me}
+      PGDATABASE: waqas_cloud
+      REDIS_URL: redis://redis:6379
+      ENABLE_EMBEDDED_WORKER: "false"
+      SESSION_SECRET: ${SESSION_SECRET}
+      ENCRYPTION_SECRET: ${ENCRYPTION_SECRET}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITHUB_PRIVATE_KEY: ${GITHUB_PRIVATE_KEY:-}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      GITHUB_CALLBACK_URL: ${GITHUB_CALLBACK_URL:-}
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./backups:/app/backups
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: waqas-cloud-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: waqas_cloud
+      PGPASSWORD: ${PGPASSWORD:-waqas_dev_password_change_me}
+      PGDATABASE: waqas_cloud
+      REDIS_URL: redis://redis:6379
+      ENCRYPTION_SECRET: ${ENCRYPTION_SECRET}
+      DOCKER_HOST_IP: ${DOCKER_HOST_IP:-127.0.0.1}
+      WAQAS_DEPLOY_BASE_DIR: /tmp/waqas-cloud-deployments
+      WAQAS_BACKUP_DIR: /app/backups
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /tmp/waqas-cloud-deployments:/tmp/waqas-cloud-deployments
+      - ./backups:/app/backups
+
+volumes:
+  waqas_pg_data:
+  waqas_redis_data:

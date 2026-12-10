@@ -1,0 +1,6 @@
+{
+  "name": "WAQAS CLOUD",
+  "description": "Your Projects. Your Cloud. Your Control. A full-stack cloud hosting platform with Docker deployments, PostgreSQL management, GitHub integration, and installable PWA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
