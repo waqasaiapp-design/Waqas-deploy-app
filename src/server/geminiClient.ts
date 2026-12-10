@@ -15,7 +15,12 @@ export class GeminiApiError extends Error {
 }
 
 function resolveServerGeminiKey(): string {
-  return process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() || '';
+  return (
+    process.env.GEMINI_API_KEY?.trim() ||
+    process.env.GOOGLE_API_KEY?.trim() ||
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() ||
+    ''
+  );
 }
 
 export function isGeminiConfigured(): boolean {
@@ -26,7 +31,7 @@ export function getGeminiClient(): GoogleGenAI {
   const apiKey = resolveServerGeminiKey();
   if (!apiKey) {
     throw new GeminiApiError(
-      'AI Assistant is not configured on this server yet: add GEMINI_API_KEY in your hosting environment variables (for example Railway Service -> Variables or AI Studio Settings > Secrets) and redeploy.',
+      'AI Assistant is not configured on this server yet: add GEMINI_API_KEY in Railway Service -> Variables (and redeploy), or use AI Studio Settings > Secrets. (Railway par AI chalane ke liye Railway Variables mein GEMINI_API_KEY add karein.)',
       503,
       'GEMINI_KEY_MISSING'
     );

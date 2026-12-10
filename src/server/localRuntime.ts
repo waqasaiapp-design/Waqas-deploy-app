@@ -167,6 +167,7 @@ function buildSanitizedChildEnv(
   const pathParts = [
     path.join(runtimeDir, 'node_modules', '.bin'),
     path.join(runtimeDir, '.venv', 'bin'),
+    path.join(process.cwd(), 'node_modules', '.bin'),
     process.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
   ];
 
@@ -527,6 +528,14 @@ export function resolveLocalStartCommand(
     if (/^(?:npx\s+)?next\s+start\b/i.test(resolvedScript)) {
       return { mode: 'process', command: `npx next start -p ${hostPort} -H 0.0.0.0` };
     }
+    // Rewrite "node server.ts" / "NODE_ENV=production node --experimental-strip-types server.ts" -> tsx so TS entrypoints work on both Node 22 & Node 24
+    const nodeTsMatch = resolvedScript.match(/^((?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)node(?:\s+--experimental-strip-types)?\s+(\S+\.(?:ts|tsx|mts))(?:\s+(.*))?$/);
+    if (nodeTsMatch) {
+      const envPrefix = nodeTsMatch[1] || '';
+      const tsFile = nodeTsMatch[2];
+      const extraArgs = nodeTsMatch[3] ? ` ${nodeTsMatch[3]}` : '';
+      return { mode: 'process', command: `${envPrefix}tsx ${tsFile}${extraArgs}` };
+    }
     return { mode: 'process', command: cmd };
   };
 
@@ -543,7 +552,7 @@ export function resolveLocalStartCommand(
   }
   for (const tsEntry of ['server.ts', 'src/server.ts', 'index.ts', 'src/index.ts']) {
     if (fs.existsSync(path.join(runtimeDir, tsEntry))) {
-      return { mode: 'process', command: `npx tsx ${tsEntry}` };
+      return { mode: 'process', command: `tsx ${tsEntry}` };
     }
   }
   const fallbackStatic = resolveStaticPublishDir(runtimeDir, runtimeType);
@@ -592,16 +601,12 @@ export async function runLocalBuildPipeline(opts: {
       }
     }
 
-    const hasViteOrNextBuild =
-      Boolean(pkg.scripts?.build) &&
-      (runtimeType === 'react' ||
-        runtimeType === 'nextjs' ||
-        Boolean(pkg.dependencies?.vite || pkg.devDependencies?.vite || pkg.dependencies?.next) ||
-        fs.existsSync(path.join(runtimeDir, 'vite.config.ts')) ||
-        fs.existsSync(path.join(runtimeDir, 'vite.config.js')));
+    const buildScriptText = typeof pkg.scripts?.build === 'string' ? pkg.scripts.build.trim() : '';
+    const hasRunnableBuildScript =
+      Boolean(buildScriptText) && !/\b(?:watch|nodemon)\b/i.test(buildScriptText);
 
     const effectiveBuildCmd =
-      (buildCommand || '').trim() || (hasViteOrNextBuild ? 'npm run build' : '');
+      (buildCommand || '').trim() || (hasRunnableBuildScript ? 'npm run build' : '');
 
     if (effectiveBuildCmd) {
       onLog(`[local-runtime] Running build command: ${effectiveBuildCmd}\n`);

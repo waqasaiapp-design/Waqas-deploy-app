@@ -360,13 +360,20 @@ export const ServiceDetailView: React.FC<ServiceDetailViewProps> = ({
       : rawPublicUrl;
 
   const latestDep = selectedDeploymentLogs || deployments[0] || null;
+  const latestDepLogs = latestDep?.build_logs || '';
   const buildPhaseIndex = !latestDep
     ? 0
     : latestDep.status === 'running'
     ? 4
-    : latestDep.build_status === 'succeeded'
+    : latestDepLogs.includes('[health]')
+    ? 4
+    : latestDep.build_status === 'succeeded' ||
+      latestDepLogs.includes('[local-runtime] Starting') ||
+      latestDepLogs.includes('[docker] Starting')
     ? 3
-    : latestDep.status === 'building'
+    : latestDep.status === 'building' ||
+      latestDepLogs.includes('[local-runtime] Installing') ||
+      latestDepLogs.includes('[docker] Installing')
     ? 2
     : latestDep.status === 'queued'
     ? 1
@@ -735,14 +742,36 @@ export const ServiceDetailView: React.FC<ServiceDetailViewProps> = ({
               )}
             </div>
 
-            <div className="rounded-xl border border-slate-800/80 bg-[#111622] p-5">
-              <div className="flex items-center gap-2 border-b border-slate-800/80 pb-3">
-                <Terminal className="h-4 w-4 text-slate-400" />
-                <h2 className="font-display text-sm font-semibold text-slate-100">
-                  Build Output {selectedDeploymentLogs ? `(${selectedDeploymentLogs.id})` : ''}
-                </h2>
+            <div className="rounded-xl border border-slate-800/80 bg-[#111622] p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
+                <div className="flex items-center gap-2">
+                  <Terminal className="h-4 w-4 text-slate-400" />
+                  <h2 className="font-display text-sm font-semibold text-slate-100">
+                    Build Output {selectedDeploymentLogs ? `(${selectedDeploymentLogs.id})` : ''}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('logs');
+                    loadRuntimeLogs();
+                  }}
+                  className="rounded-lg border border-slate-700 bg-[#0B0F17] px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                >
+                  Open Runtime Logs
+                </button>
               </div>
-              <pre className="mt-3 max-h-96 overflow-auto rounded-lg bg-[#0B0F17] p-4 font-mono text-xs leading-relaxed text-slate-300 whitespace-pre-wrap">
+              {selectedDeploymentLogs?.build_logs?.includes('[runtime-log-tail]') && (
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3">
+                  <div className="mb-1 text-[11px] font-semibold text-rose-200">
+                    Runtime Process Crash Tail
+                  </div>
+                  <pre className="max-h-44 overflow-auto font-mono text-[11px] leading-relaxed text-rose-100 whitespace-pre-wrap">
+                    {selectedDeploymentLogs.build_logs.split('[runtime-log-tail]')[1]?.trim()}
+                  </pre>
+                </div>
+              )}
+              <pre className="max-h-96 overflow-auto rounded-lg bg-[#0B0F17] p-4 font-mono text-xs leading-relaxed text-slate-300 whitespace-pre-wrap">
                 {selectedDeploymentLogs?.build_logs || 'Select a deployment to inspect build logs.'}
               </pre>
             </div>

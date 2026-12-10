@@ -90,7 +90,7 @@ function generateDefaultDockerfile(
   const nodeHeapMb = Math.max(384, Math.floor(Math.min(16384, memoryLimitMb) * 0.78));
   switch (runtimeType) {
     case 'nodejs':
-      return `FROM node:22-alpine
+      return `FROM node:24-alpine
 WORKDIR /app
 ENV NODE_OPTIONS="--max-old-space-size=${nodeHeapMb}"
 COPY package*.json ./
@@ -102,7 +102,7 @@ ENV PORT=${safePort}
 CMD ${startCmd ? JSON.stringify(['sh', '-c', startCmd]) : '["npm", "start"]'}
 `;
     case 'react':
-      return `FROM node:22-alpine AS builder
+      return `FROM node:24-alpine AS builder
 WORKDIR /app
 ENV NODE_OPTIONS="--max-old-space-size=${nodeHeapMb}"
 COPY package*.json ./
@@ -117,7 +117,7 @@ EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
 `;
     case 'nextjs':
-      return `FROM node:22-alpine
+      return `FROM node:24-alpine
 WORKDIR /app
 ENV NODE_OPTIONS="--max-old-space-size=${nodeHeapMb}"
 COPY package*.json ./
@@ -197,6 +197,54 @@ async function probePortAnyLoopback(port: number): Promise<{ ok: boolean; detail
   return { ok: false, detail: '' };
 }
 
+export function extractCrashSummary(rawLogs: string): string {
+  if (!rawLogs || !rawLogs.trim()) return '';
+  const cleaned = rawLogs
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        Boolean(l) &&
+        !/^Node\.js v\d+\.\d+\.\d+$/i.test(l) &&
+        !/^\[[^\]]+\]\s+Process exited\s*\(/i.test(l) &&
+        !/^\[[^\]]+\]\s+Starting local runtime for /i.test(l)
+    );
+
+  if (cleaned.length === 0) {
+    return rawLogs
+      .trim()
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(-4)
+      .join(' | ')
+      .slice(0, 480);
+  }
+
+  const errorLineIdx = cleaned.findIndex((l) =>
+    /(?:^|\b)(?:Error|SyntaxError|TypeError|ReferenceError|RangeError|URIError|EvalError|AggregateError|ERR_[A-Z0-9_]+|Cannot find|EADDRINUSE|ENOENT|EACCES|ECONNREFUSED|Traceback|ModuleNotFoundError|ImportError|FATAL|Unhandled|npm error|Failed to)\b/i.test(
+      l
+    )
+  );
+
+  let selected: string[];
+  if (errorLineIdx >= 0) {
+    const startIdx = Math.max(0, errorLineIdx - 1);
+    const candidateSlice = cleaned
+      .slice(startIdx, errorLineIdx + 7)
+      .filter((l, idx) => idx <= 2 || !l.startsWith('at ') || l.includes('/'));
+    selected = candidateSlice.slice(0, 5);
+  } else {
+    selected = cleaned
+      .filter((l) => !/^\[[^\]]+\]\s+Exec:\s+/i.test(l))
+      .slice(-5);
+    if (selected.length === 0) selected = cleaned.slice(-4);
+  }
+
+  const joined = selected.join(' | ');
+  return joined.length > 520 ? `${joined.slice(0, 517)}...` : joined;
+}
+
 export async function performHealthCheck(
   hostPort: number,
   serviceId?: string
@@ -209,20 +257,14 @@ export async function performHealthCheck(
     }
 
     if (serviceId) {
-      // If process exited early, stop waiting and report the runtime log tail immediately
+      // If process exited early, stop waiting and extract the actual exception/crash reason
       if (i >= 1 && !isLocalServiceProcessRunning(serviceId)) {
-        const logs = await fetchLocalServiceLogs(serviceId, 15).catch(() => ({ ok: false, logs: '' }));
-        const tailLines = logs.ok && logs.logs
-          ? logs.logs
-              .trim()
-              .split('\n')
-              .slice(-4)
-              .join(' | ')
-          : '';
+        const logs = await fetchLocalServiceLogs(serviceId, 80).catch(() => ({ ok: false, logs: '' }));
+        const summary = logs.ok && logs.logs ? extractCrashSummary(logs.logs) : '';
         return {
           healthy: false,
-          detail: tailLines
-            ? `Service process exited before listening on port ${hostPort}: ${tailLines}`
+          detail: summary
+            ? `Service process exited before listening on port ${hostPort}: ${summary}`
             : `Service process exited before opening port ${hostPort}. Check Runtime Logs.`,
         };
       }
@@ -248,22 +290,16 @@ export async function performHealthCheck(
   }
 
   if (serviceId) {
-    const logs = await fetchLocalServiceLogs(serviceId, 15).catch(() => ({ ok: false, logs: '' }));
-    const tailLines = logs.ok && logs.logs
-      ? logs.logs
-          .trim()
-          .split('\n')
-          .slice(-4)
-          .join(' | ')
-      : '';
-    if (tailLines) {
+    const logs = await fetchLocalServiceLogs(serviceId, 80).catch(() => ({ ok: false, logs: '' }));
+    const summary = logs.ok && logs.logs ? extractCrashSummary(logs.logs) : '';
+    if (summary) {
       return {
         healthy: false,
-        detail: `Container started but failed health check on port ${hostPort}. Last log: ${tailLines}`,
+        detail: `Service started but failed health check on port ${hostPort}. Runtime log: ${summary}`,
       };
     }
   }
-  return { healthy: false, detail: `Container started but failed health check on port ${hostPort}` };
+  return { healthy: false, detail: `Service started but failed health check on port ${hostPort}` };
 }
 
 export async function probeServiceReachability(
@@ -393,6 +429,7 @@ export async function executeDeploymentJob(deploymentId: string): Promise<void> 
 
   let commitSha = '';
   let cleanupWorkDir: string | null = null;
+  let buildSucceeded = false;
 
   try {
     // 1. Check execution backend: Docker Engine (isolated containers) or Local Process Runtime
@@ -549,6 +586,7 @@ export async function executeDeploymentJob(deploymentId: string): Promise<void> 
         onLog: flushBuildLog,
       });
       await appendLog('');
+      buildSucceeded = true;
       await dbExecute("UPDATE deployments SET build_status = 'succeeded' WHERE id = $1", [deploymentId]);
 
       const hostPort = await allocateFreeHostPort();
@@ -651,6 +689,7 @@ export async function executeDeploymentJob(deploymentId: string): Promise<void> 
         throw new Error('Docker image build failed. Check build logs above.');
       }
 
+      buildSucceeded = true;
       await dbExecute("UPDATE deployments SET build_status = 'succeeded' WHERE id = $1", [deploymentId]);
 
       // 5. Remove previous container if present & allocate host port
@@ -743,9 +782,9 @@ export async function executeDeploymentJob(deploymentId: string): Promise<void> 
     await appendLog(`[failed] ${errMsg}\n`);
     await dbExecute(
       `UPDATE deployments
-       SET status = 'failed', build_status = 'failed', error_message = $1, finished_at = NOW(), build_logs = $2
-       WHERE id = $3`,
-      [errMsg, logBuffer, deploymentId]
+       SET status = 'failed', build_status = $1, error_message = $2, finished_at = NOW(), build_logs = $3
+       WHERE id = $4`,
+      [buildSucceeded ? 'succeeded' : 'failed', errMsg, logBuffer, deploymentId]
     );
     await dbExecute(
       `UPDATE services SET status = 'failed', last_error = $1, updated_at = NOW() WHERE id = $2`,

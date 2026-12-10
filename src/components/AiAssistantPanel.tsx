@@ -181,7 +181,12 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   }, [messages, sending]);
 
   const sendPrompt = useCallback(
-    async (promptText: string, overrideServiceId?: string | null, overrideAutoFix?: boolean) => {
+    async (
+      promptText: string,
+      overrideServiceId?: string | null,
+      overrideAutoFix?: boolean,
+      isAutoLaunch = false
+    ) => {
       const trimmed = promptText.trim();
       if (!trimmed || sending || !isOnline) return;
 
@@ -201,7 +206,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       };
 
       setMessages((prev) => [...prev, optimisticUser]);
-      setInput('');
+      if (!isAutoLaunch) setInput('');
       setSending(true);
       setError(null);
 
@@ -226,7 +231,9 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
         }
       } catch (err: any) {
         setMessages((prev) => prev.filter((m) => m.id !== optimisticUser.id));
-        setInput(trimmed);
+        if (!isAutoLaunch) {
+          setInput(trimmed);
+        }
         setError(err instanceof ApiError ? err.message : 'AI assistant failed to process the request.');
       } finally {
         setSending(false);
@@ -246,7 +253,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     }
     if (launchRequest.prompt) {
       const timer = setTimeout(() => {
-        sendPrompt(launchRequest.prompt!, nextSvc || null, launchRequest.autoApplyFixes);
+        sendPrompt(launchRequest.prompt!, nextSvc || null, launchRequest.autoApplyFixes, true);
       }, 120);
       return () => clearTimeout(timer);
     }
@@ -377,8 +384,17 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
 
         {/* Messages Feed */}
         <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5 space-y-4">
+          {!error && aiStatus && !aiStatus.configured && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200 leading-relaxed">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                AI Assistant needs <code className="font-mono text-amber-100">GEMINI_API_KEY</code> in your hosting environment variables (for example Railway Service &rarr; Variables) to respond on this domain.
+              </span>
+            </div>
+          )}
+
           {error && (
-            <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+            <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200 leading-relaxed">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
               <span>{error}</span>
             </div>
@@ -495,7 +511,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             e.preventDefault();
             sendPrompt(input);
           }}
-          className="border-t border-slate-800 bg-[#111622] p-3.5 sm:p-4"
+          className="border-t border-slate-800 bg-[#111622] p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:p-4"
         >
           <div className="flex items-end gap-2">
             <textarea
