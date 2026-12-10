@@ -185,7 +185,7 @@ export class ErrorOverlay {}
     });
   }
 
-  const port = Number(process.env.PORT || 3000);
+  const port = Number(process.env.PORT || (process.env.NODE_ENV === 'production' ? 8080 : 3000));
   httpServer.listen(port, '0.0.0.0', () => {
     console.log(`[WAQAS CLOUD] Server listening on http://0.0.0.0:${port}`);
     reconcileRuntimeOnStartup().catch((err) => {
