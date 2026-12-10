@@ -9,12 +9,15 @@ import { dbExecute, dbQuery, dbQueryOne } from './db.ts';
 import { getCloneTokenForUserRepo } from './githubApp.ts';
 import {
   controlLocalService,
+  detectListeningPortForService,
   fetchLocalServiceLogs,
   getServiceRuntimeDir,
+  isLocalServiceProcessRunning,
   reconcileLocalServicesOnStartup,
   runLocalBuildPipeline,
   startLocalServiceProcess,
   stopLocalServiceProcess,
+  updateActiveLocalServicePort,
 } from './localRuntime.ts';
 import { assertDiskSpaceAvailable, resolveSubdirWithin } from './zipEngine.ts';
 
@@ -163,21 +166,20 @@ function runCommandStreaming(
   });
 }
 
-export async function performHealthCheck(hostPort: number): Promise<{ healthy: boolean; detail: string }> {
-  const maxAttempts = 8;
-  for (let i = 0; i < maxAttempts; i++) {
+async function probePortAnyLoopback(port: number): Promise<{ ok: boolean; detail: string }> {
+  for (const host of ['127.0.0.1', '::1']) {
+    const urlHost = host === '::1' ? '[::1]' : host;
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 1500);
-      const res = await fetch(`http://127.0.0.1:${hostPort}/`, { signal: controller.signal });
+      const res = await fetch(`http://${urlHost}:${port}/`, { signal: controller.signal });
       clearTimeout(timeout);
       if (res.status < 500) {
-        return { healthy: true, detail: `HTTP ${res.status} responded on port ${hostPort}` };
+        return { ok: true, detail: `HTTP ${res.status} responded on ${urlHost}:${port}` };
       }
     } catch {
-      // Fallback TCP check
       const tcpOk = await new Promise<boolean>((resolve) => {
-        const sock = net.connect({ host: '127.0.0.1', port: hostPort, timeout: 1000 }, () => {
+        const sock = net.connect({ host, port, timeout: 1000 }, () => {
           sock.destroy();
           resolve(true);
         });
@@ -188,10 +190,78 @@ export async function performHealthCheck(hostPort: number): Promise<{ healthy: b
         });
       });
       if (tcpOk) {
-        return { healthy: true, detail: `TCP socket accepting connections on port ${hostPort}` };
+        return { ok: true, detail: `TCP socket accepting connections on ${urlHost}:${port}` };
       }
     }
+  }
+  return { ok: false, detail: '' };
+}
+
+export async function performHealthCheck(
+  hostPort: number,
+  serviceId?: string
+): Promise<{ healthy: boolean; detail: string; resolvedPort?: number }> {
+  const maxAttempts = 25;
+  for (let i = 0; i < maxAttempts; i++) {
+    const direct = await probePortAnyLoopback(hostPort);
+    if (direct.ok) {
+      return { healthy: true, detail: direct.detail, resolvedPort: hostPort };
+    }
+
+    if (serviceId) {
+      // If process exited early, stop waiting and report the runtime log tail immediately
+      if (i >= 1 && !isLocalServiceProcessRunning(serviceId)) {
+        const logs = await fetchLocalServiceLogs(serviceId, 15).catch(() => ({ ok: false, logs: '' }));
+        const tailLines = logs.ok && logs.logs
+          ? logs.logs
+              .trim()
+              .split('\n')
+              .slice(-4)
+              .join(' | ')
+          : '';
+        return {
+          healthy: false,
+          detail: tailLines
+            ? `Service process exited before listening on port ${hostPort}: ${tailLines}`
+            : `Service process exited before opening port ${hostPort}. Check Runtime Logs.`,
+        };
+      }
+
+      // If process is alive and bound to another port (e.g. hardcoded 3000/5173), detect and adopt it
+      if (i >= 4) {
+        const detectedPort = await detectListeningPortForService(serviceId, hostPort);
+        if (detectedPort && detectedPort !== hostPort) {
+          const alt = await probePortAnyLoopback(detectedPort);
+          if (alt.ok) {
+            updateActiveLocalServicePort(serviceId, detectedPort);
+            return {
+              healthy: true,
+              detail: `${alt.detail} (auto-detected process port ${detectedPort} instead of ${hostPort})`,
+              resolvedPort: detectedPort,
+            };
+          }
+        }
+      }
+    }
+
     await new Promise((r) => setTimeout(r, 1000));
+  }
+
+  if (serviceId) {
+    const logs = await fetchLocalServiceLogs(serviceId, 15).catch(() => ({ ok: false, logs: '' }));
+    const tailLines = logs.ok && logs.logs
+      ? logs.logs
+          .trim()
+          .split('\n')
+          .slice(-4)
+          .join(' | ')
+      : '';
+    if (tailLines) {
+      return {
+        healthy: false,
+        detail: `Container started but failed health check on port ${hostPort}. Last log: ${tailLines}`,
+      };
+    }
   }
   return { healthy: false, detail: `Container started but failed health check on port ${hostPort}` };
 }
@@ -495,14 +565,19 @@ export async function executeDeploymentJob(deploymentId: string): Promise<void> 
       });
 
       await appendLog(`[health] Running health check on http://127.0.0.1:${hostPort}...\n`);
-      const health = await performHealthCheck(hostPort);
+      const health = await performHealthCheck(hostPort, service.id);
       await appendLog(`[health] ${health.detail}\n`);
 
       if (!health.healthy) {
+        const rtLogs = await fetchLocalServiceLogs(service.id, 40).catch(() => ({ ok: false, logs: '' }));
+        if (rtLogs.ok && rtLogs.logs.trim()) {
+          await appendLog(`\n[runtime-log-tail]\n${rtLogs.logs}\n`);
+        }
         await stopLocalServiceProcess(service.id);
         throw new Error(health.detail);
       }
 
+      const activeHostPort = health.resolvedPort || hostPort;
       const proxyBaseDomain = process.env.PUBLIC_PROXY_BASE_DOMAIN?.trim().replace(/^\.+/, '');
       const serviceUrl = proxyBaseDomain
         ? `https://${started.containerName}.${proxyBaseDomain}`
@@ -520,7 +595,7 @@ export async function executeDeploymentJob(deploymentId: string): Promise<void> 
         `UPDATE services
          SET status = 'running', container_id = $1, container_name = $2, host_port = $3, service_url = $4, last_error = NULL, updated_at = NOW()
          WHERE id = $5`,
-        [started.containerId, started.containerName, hostPort, serviceUrl, service.id]
+        [started.containerId, started.containerName, activeHostPort, serviceUrl, service.id]
       );
     } else {
       // 3. Ensure Dockerfile exists

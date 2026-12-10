@@ -372,10 +372,6 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                 </span>
               </span>
             </label>
-
-            {aiStatus && !aiStatus.configured && (
-              <span className="font-mono text-rose-400">GEMINI_API_KEY missing</span>
-            )}
           </div>
         </div>
 

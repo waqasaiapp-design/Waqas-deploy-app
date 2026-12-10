@@ -71,6 +71,92 @@ export function getActiveLocalServicePort(serviceId: string): number | null {
   return null;
 }
 
+export function isLocalServiceProcessRunning(serviceId: string): boolean {
+  const entry = activeProcesses.get(serviceId);
+  if (!entry) return false;
+  if (entry.staticServer) return entry.staticServer.listening;
+  return entry.pid > 0 && isPidAlive(entry.pid);
+}
+
+export function updateActiveLocalServicePort(serviceId: string, actualPort: number): void {
+  const entry = activeProcesses.get(serviceId);
+  if (!entry) return;
+  entry.hostPort = actualPort;
+  try {
+    const metaPath = getServiceMetaPath(serviceId);
+    if (fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      meta.hostPort = actualPort;
+      fs.writeFileSync(metaPath, JSON.stringify(meta), 'utf8');
+    }
+  } catch {
+    // ignore meta update failure
+  }
+}
+
+export async function detectListeningPortForService(serviceId: string, expectedPort: number): Promise<number | null> {
+  const entry = activeProcesses.get(serviceId);
+  if (!entry || entry.staticServer || !entry.pid || !isPidAlive(entry.pid)) return null;
+  const controlPlanePort = Number(process.env.PORT || 3000);
+
+  try {
+    // Collect entire descendant PID tree (sh -> npm -> sh -> node/vite/tsx)
+    const descendantPids = new Set<string>([String(entry.pid)]);
+    try {
+      const { stdout: psOut } = await execFileAsync('ps', ['-eo', 'pid=,ppid='], { timeout: 1500 });
+      const parentToChildren = new Map<string, string[]>();
+      for (const row of psOut.split('\n')) {
+        const parts = row.trim().split(/\s+/);
+        if (parts.length >= 2) {
+          const pid = parts[0];
+          const ppid = parts[1];
+          const list = parentToChildren.get(ppid) || [];
+          list.push(pid);
+          parentToChildren.set(ppid, list);
+        }
+      }
+      const stack = [String(entry.pid)];
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        for (const ch of parentToChildren.get(cur) || []) {
+          if (!descendantPids.has(ch)) {
+            descendantPids.add(ch);
+            stack.push(ch);
+          }
+        }
+      }
+    } catch {
+      // ignore ps failure; still check entry.pid
+    }
+
+    // Inspect Linux ss output to find any TCP listening socket owned by this process tree
+    const { stdout } = await execFileAsync('ss', ['-ltnp'], { timeout: 1500 });
+    const portsFound: number[] = [];
+    for (const line of stdout.split('\n')) {
+      let matchesPid = false;
+      for (const p of descendantPids) {
+        if (line.includes(`pid=${p},`) || line.includes(`pid=${p})`)) {
+          matchesPid = true;
+          break;
+        }
+      }
+      if (!matchesPid) continue;
+      const m = line.match(/(?:0\.0\.0\.0|127\.0\.0\.1|\[::\]|\[::1\]|\*):(\d+)\b/);
+      if (m) {
+        const portNum = Number(m[1]);
+        if (portNum > 0 && portNum <= 65535 && portNum !== controlPlanePort) {
+          portsFound.push(portNum);
+        }
+      }
+    }
+    if (portsFound.includes(expectedPort)) return expectedPort;
+    if (portsFound.length > 0) return portsFound[0];
+  } catch {
+    // ss not available; ignore
+  }
+  return null;
+}
+
 function buildSanitizedChildEnv(
   runtimeDir: string,
   extraEnv: Record<string, string>,
@@ -417,22 +503,54 @@ export function resolveLocalStartCommand(
 
   // nodejs or dockerfile fallback
   const pkg = readPackageJsonSafe(runtimeDir);
+  const startScript = typeof pkg?.scripts?.start === 'string' ? pkg.scripts.start.trim() : '';
+
+  const adaptKnownCommandPort = (cmd: string): { mode: 'static'; staticDir: string } | { mode: 'process'; command: string } => {
+    const resolvedScript = cmd === 'npm start' && startScript ? startScript : cmd;
+    // If start command runs Vite / Vite preview / Serve on a compiled SPA, serve static build directly on hostPort
+    if (/^(?:npx\s+)?(?:vite(?:\s+preview)?|serve)\b/i.test(resolvedScript) && !/vite\.config/i.test(resolvedScript)) {
+      const staticDir = resolveStaticPublishDir(runtimeDir, 'react');
+      if (staticDir) {
+        return { mode: 'static', staticDir };
+      }
+      if (/\bvite\s+preview\b/i.test(resolvedScript)) {
+        return { mode: 'process', command: `npx vite preview --host 0.0.0.0 --port ${hostPort}` };
+      }
+      if (/^(?:npx\s+)?vite\b/i.test(resolvedScript)) {
+        return { mode: 'process', command: `npx vite --host 0.0.0.0 --port ${hostPort}` };
+      }
+      if (/^(?:npx\s+)?serve\b/i.test(resolvedScript)) {
+        const cleaned = resolvedScript.replace(/\s+(?:-l|--listen|-p|--port)(?:=|\s+)\S+/g, '');
+        return { mode: 'process', command: `${cleaned} -l ${hostPort}` };
+      }
+    }
+    if (/^(?:npx\s+)?next\s+start\b/i.test(resolvedScript)) {
+      return { mode: 'process', command: `npx next start -p ${hostPort} -H 0.0.0.0` };
+    }
+    return { mode: 'process', command: cmd };
+  };
+
   if (custom) {
-    return { mode: 'process', command: custom };
+    return adaptKnownCommandPort(custom);
   }
-  if (pkg?.scripts?.start) {
-    return { mode: 'process', command: 'npm start' };
+  if (startScript) {
+    return adaptKnownCommandPort('npm start');
   }
   for (const entry of ['server.js', 'server.mjs', 'server.cjs', 'index.js', 'app.js', 'dist/index.js', 'dist/server.js']) {
     if (fs.existsSync(path.join(runtimeDir, entry))) {
       return { mode: 'process', command: `node ${entry}` };
     }
   }
+  for (const tsEntry of ['server.ts', 'src/server.ts', 'index.ts', 'src/index.ts']) {
+    if (fs.existsSync(path.join(runtimeDir, tsEntry))) {
+      return { mode: 'process', command: `npx tsx ${tsEntry}` };
+    }
+  }
   const fallbackStatic = resolveStaticPublishDir(runtimeDir, runtimeType);
   if (fallbackStatic) {
     return { mode: 'static', staticDir: fallbackStatic };
   }
-  throw new Error('No start script or entry point found (package.json scripts.start, server.js, or index.js).');
+  throw new Error('No start script or entry point found (package.json scripts.start, server.js, server.ts, or index.js).');
 }
 
 export async function runLocalBuildPipeline(opts: {
@@ -465,8 +583,8 @@ export async function runLocalBuildPipeline(opts: {
 
     if (hasDeps) {
       const installCmd = hasLock
-        ? 'npm ci --include=dev --no-audit --no-fund || npm install --include=dev --no-audit --no-fund'
-        : 'npm install --include=dev --no-audit --no-fund';
+        ? 'npm ci --include=dev --no-audit --no-fund || npm install --include=dev --no-audit --no-fund || npm install --include=dev --legacy-peer-deps --no-audit --no-fund'
+        : 'npm install --include=dev --no-audit --no-fund || npm install --include=dev --legacy-peer-deps --no-audit --no-fund';
       onLog(`[local-runtime] Installing Node.js dependencies (${hasLock ? 'package-lock.json' : 'package.json'})...\n`);
       const installRes = await runShellStreaming(installCmd, runtimeDir, buildEnv, onLog);
       if (installRes.code !== 0) {
@@ -474,9 +592,16 @@ export async function runLocalBuildPipeline(opts: {
       }
     }
 
+    const hasViteOrNextBuild =
+      Boolean(pkg.scripts?.build) &&
+      (runtimeType === 'react' ||
+        runtimeType === 'nextjs' ||
+        Boolean(pkg.dependencies?.vite || pkg.devDependencies?.vite || pkg.dependencies?.next) ||
+        fs.existsSync(path.join(runtimeDir, 'vite.config.ts')) ||
+        fs.existsSync(path.join(runtimeDir, 'vite.config.js')));
+
     const effectiveBuildCmd =
-      (buildCommand || '').trim() ||
-      ((runtimeType === 'react' || runtimeType === 'nextjs') && pkg.scripts?.build ? 'npm run build' : '');
+      (buildCommand || '').trim() || (hasViteOrNextBuild ? 'npm run build' : '');
 
     if (effectiveBuildCmd) {
       onLog(`[local-runtime] Running build command: ${effectiveBuildCmd}\n`);
@@ -707,7 +832,7 @@ export async function controlLocalService(
   serviceId: string,
   action: 'start' | 'stop' | 'restart' | 'remove',
   allocatePortFn: () => Promise<number>,
-  healthCheckFn: (port: number) => Promise<{ healthy: boolean; detail: string }>
+  healthCheckFn: (port: number, serviceId?: string) => Promise<{ healthy: boolean; detail: string; resolvedPort?: number }>
 ): Promise<{ ok: boolean; error?: string; hostPort?: number; containerId?: string; serviceUrl?: string }> {
   const runtimeDir = getServiceRuntimeDir(serviceId);
 
@@ -772,21 +897,22 @@ export async function controlLocalService(
       envMap,
     });
 
-    const health = await healthCheckFn(hostPort);
+    const health = await healthCheckFn(hostPort, serviceId);
     if (!health.healthy) {
       await stopLocalServiceProcess(serviceId);
       return { ok: false, error: health.detail };
     }
 
+    const activeHostPort = health.resolvedPort || hostPort;
     const serviceUrl = `/apps/${serviceId}/`;
     await dbExecute(
       `UPDATE services
        SET container_id = $1, container_name = $2, host_port = $3, service_url = $4, updated_at = NOW()
        WHERE id = $5`,
-      [started.containerId, started.containerName, hostPort, serviceUrl, serviceId]
+      [started.containerId, started.containerName, activeHostPort, serviceUrl, serviceId]
     );
 
-    return { ok: true, hostPort, containerId: started.containerId, serviceUrl };
+    return { ok: true, hostPort: activeHostPort, containerId: started.containerId, serviceUrl };
   } catch (err: any) {
     await stopLocalServiceProcess(serviceId);
     return { ok: false, error: err?.message || `Failed to ${action} local service process.` };
@@ -795,7 +921,7 @@ export async function controlLocalService(
 
 export async function reconcileLocalServicesOnStartup(
   allocatePortFn: () => Promise<number>,
-  healthCheckFn: (port: number) => Promise<{ healthy: boolean; detail: string }>
+  healthCheckFn: (port: number, serviceId?: string) => Promise<{ healthy: boolean; detail: string; resolvedPort?: number }>
 ): Promise<void> {
   try {
     // 1. Mark any deployments interrupted mid-build as failed cleanly
