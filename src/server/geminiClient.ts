@@ -1,6 +1,6 @@
 import { GenerateContentParameters, GenerateContentResponse, GoogleGenAI } from '@google/genai';
 
-export const AI_ASSISTANT_MODEL = 'gemini-4-hydrogen';
+export const AI_ASSISTANT_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
 
 export class GeminiApiError extends Error {
   statusCode: number;

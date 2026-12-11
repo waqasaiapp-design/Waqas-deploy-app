@@ -318,7 +318,7 @@ CREATE TABLE IF NOT EXISTS ai_messages (
   role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
   content TEXT NOT NULL,
   actions_json TEXT DEFAULT '[]',
-  model TEXT DEFAULT 'gemini-4-hydrogen',
+  model TEXT DEFAULT 'gemini-2.5-flash',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
