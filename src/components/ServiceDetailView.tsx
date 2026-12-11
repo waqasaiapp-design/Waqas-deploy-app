@@ -351,9 +351,12 @@ export const ServiceDetailView: React.FC<ServiceDetailViewProps> = ({
   const isLocalMode = executionMode === 'local_process' || !dockerAvailable;
   const isZipSource = service.source_type === 'zip' || Boolean(service.zip_upload_id);
   const verifiedDomain = domains.find((d) => Boolean(d.dns_verified));
-  const rawPublicUrl = verifiedDomain
-    ? `${verifiedDomain.ssl_status === 'active' ? 'https' : 'http'}://${verifiedDomain.domain_name}`
-    : service.service_url;
+  const rawPublicUrl =
+    service.status === 'running'
+      ? verifiedDomain
+        ? `${verifiedDomain.ssl_status === 'active' ? 'https' : 'http'}://${verifiedDomain.domain_name}`
+        : service.service_url
+      : null;
   const primaryPublicUrl =
     rawPublicUrl && rawPublicUrl.startsWith('/') && typeof window !== 'undefined'
       ? `${window.location.origin}${rawPublicUrl}`
@@ -526,6 +529,133 @@ export const ServiceDetailView: React.FC<ServiceDetailViewProps> = ({
           <p className="mt-1.5 font-mono leading-relaxed">{service.last_error}</p>
         </div>
       )}
+
+      {/* Deployment Result Summary Card */}
+      <div
+        className={`rounded-xl border p-5 space-y-4 ${
+          service.status === 'running'
+            ? 'border-emerald-500/35 bg-[#111622]'
+            : service.status === 'failed'
+            ? 'border-rose-500/35 bg-[#111622]'
+            : 'border-slate-800/80 bg-[#111622]'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+          <div className="flex items-center gap-2.5">
+            {service.status === 'running' ? (
+              <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+            ) : service.status === 'failed' ? (
+              <AlertCircle className="h-5 w-5 text-rose-400" />
+            ) : service.status === 'queued' || service.status === 'building' ? (
+              <Loader2 className="h-5 w-5 animate-spin text-violet-400" />
+            ) : (
+              <FileArchive className="h-5 w-5 text-slate-400" />
+            )}
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-50">
+                Deployment Result
+              </h2>
+              <p className="text-xs text-slate-400">
+                {service.status === 'running'
+                  ? 'Application processed, built, health-verified, and serving live traffic.'
+                  : service.status === 'failed'
+                  ? 'Deployment failed. Inspect the error below and retry or ask AI to fix.'
+                  : service.status === 'queued' || service.status === 'building'
+                  ? 'Processing archive, installing dependencies, and starting application...'
+                  : 'Service is currently inactive. Deploy or Start to launch a live URL.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {canWrite && service.status === 'failed' && (
+              <button
+                type="button"
+                disabled={busy || !isOnline}
+                onClick={handleDeploy}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50 cursor-pointer"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                <span>Retry</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+          <div className="rounded-lg border border-slate-800/80 bg-[#0B0F17] p-3">
+            <div className="text-slate-400">{isZipSource ? 'Uploaded ZIP File' : 'Source Repository'}</div>
+            <div className="mt-1 truncate font-mono font-medium text-slate-100" title={service.repo_full_name || service.repo_url || '—'}>
+              {service.repo_full_name || service.repo_url || '—'}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-800/80 bg-[#0B0F17] p-3">
+            <div className="text-slate-400">Application Name</div>
+            <div className="mt-1 truncate font-medium text-slate-100">{service.name}</div>
+          </div>
+
+          <div className="rounded-lg border border-slate-800/80 bg-[#0B0F17] p-3">
+            <div className="text-slate-400">Processing Status</div>
+            <div className="mt-1 font-mono font-medium text-slate-100 capitalize">
+              {latestDep?.build_status === 'succeeded'
+                ? 'Verified & Built'
+                : latestDep?.build_status === 'failed'
+                ? 'Failed'
+                : latestDep?.build_status || (isZipSource ? 'Extracted' : 'Ready')}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-800/80 bg-[#0B0F17] p-3">
+            <div className="text-slate-400">Deployment Status</div>
+            <div className="mt-1">
+              <StatusLabel status={service.status} />
+            </div>
+          </div>
+        </div>
+
+        {primaryPublicUrl ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-[#0B0F17] p-3.5">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-emerald-300">Verified Application URL</div>
+              <div className="mt-0.5 truncate font-mono text-xs sm:text-sm text-slate-100">
+                {primaryPublicUrl}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(primaryPublicUrl);
+                  setCopiedUrl(true);
+                  setTimeout(() => setCopiedUrl(false), 1800);
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111622] px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-800 cursor-pointer"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>{copiedUrl ? 'COPIED!' : 'COPY LINK'}</span>
+              </button>
+              <a
+                href={primaryPublicUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+              >
+                <span>OPEN APP</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-lg border border-slate-800 bg-[#0B0F17] p-3.5 text-xs text-slate-400">
+            {service.status === 'queued' || service.status === 'building'
+              ? 'Waiting for build and live HTTP health verification to complete before assigning application URL...'
+              : service.status === 'failed'
+              ? 'Application URL is not available because the deployment failed. Fix the error or click Retry.'
+              : 'Application URL will appear here once the service is deployed and running.'}
+          </div>
+        )}
+      </div>
 
       {/* Service Metadata & Live Container Metrics Strip */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

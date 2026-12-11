@@ -109,6 +109,11 @@ export interface ZipProjectInspection {
   hasPackageLock: boolean;
   hasRequirementsTxt: boolean;
   hasDockerfile: boolean;
+  hasIndexHtml: boolean;
+  frontendDetected: boolean;
+  backendDetected: boolean;
+  projectStructureValid: boolean;
+  validationErrors: string[];
   suggestedBuildCommand: string;
   suggestedStartCommand: string;
   suggestedPort: number;
@@ -422,13 +427,7 @@ export async function validateAndExtractZipFile(opts: {
     throw err;
   }
 
-  let rootSubdir = '';
-  const topEntries = fs
-    .readdirSync(extractedDir, { withFileTypes: true })
-    .filter((d) => d.name !== '__MACOSX' && d.name !== '.DS_Store');
-  if (topEntries.length === 1 && topEntries[0].isDirectory()) {
-    rootSubdir = topEntries[0].name;
-  }
+  const rootSubdir = detectBestProjectRoot(extractedDir);
 
   const storageZipPath =
     opts.storageLocationLabel ||
@@ -546,12 +545,85 @@ export function listCandidateSubdirectories(extractedDir: string): string[] {
   return Array.from(candidates);
 }
 
+function scoreProjectDirectory(dirPath: string): number {
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  const files = new Set(entries.filter((e) => e.isFile()).map((e) => e.name.toLowerCase()));
+  let score = 0;
+  if (files.has('package.json')) score += 100;
+  if (files.has('dockerfile')) score += 80;
+  if (files.has('requirements.txt') || files.has('pyproject.toml')) score += 75;
+  if (files.has('index.html')) score += 50;
+  if (
+    files.has('server.js') ||
+    files.has('server.ts') ||
+    files.has('index.js') ||
+    files.has('app.py') ||
+    files.has('main.py') ||
+    files.has('vite.config.ts') ||
+    files.has('vite.config.js') ||
+    files.has('next.config.js') ||
+    files.has('next.config.mjs') ||
+    files.has('next.config.ts')
+  ) {
+    score += 15;
+  }
+  return score;
+}
+
+export function detectBestProjectRoot(extractedDir: string): string {
+  // 1. If the archive root itself contains recognizable project markers, use root
+  if (scoreProjectDirectory(extractedDir) >= 50) {
+    return '';
+  }
+
+  // 2. Scan depth 1..2 candidate folders for actual application root
+  const candidates = listCandidateSubdirectories(extractedDir).filter((rel) => rel !== '');
+  let bestRel = '';
+  let bestRank = -1;
+
+  for (const rel of candidates) {
+    const abs = path.resolve(extractedDir, rel);
+    const score = scoreProjectDirectory(abs);
+    if (score < 50) continue;
+    const depth = rel.split('/').length;
+    const lower = rel.toLowerCase();
+    // Prefer shallower depth and primary app/server/frontend directories over docs/examples
+    const penalty = /(^|\/)(docs|examples?|samples?|tests?|__tests__|e2e)(\/|$)/.test(lower) ? 40 : 0;
+    const rank = score - depth * 12 - penalty;
+    if (rank > bestRank) {
+      bestRank = rank;
+      bestRel = rel;
+    }
+  }
+
+  if (bestRel) return bestRel;
+
+  // 3. Fallback: single non-junk top directory
+  try {
+    const topEntries = fs
+      .readdirSync(extractedDir, { withFileTypes: true })
+      .filter((d) => d.name !== '__MACOSX' && d.name !== '.DS_Store');
+    if (topEntries.length === 1 && topEntries[0].isDirectory()) {
+      return topEntries[0].name;
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
 export function inspectExtractedDirectory(extractedDir: string, rootSubdir = ''): ZipProjectInspection {
   const targetDir = resolveSubdirWithin(extractedDir, rootSubdir);
   const subdirectories = listCandidateSubdirectories(extractedDir);
 
   const rootItems = fs.readdirSync(targetDir, { withFileTypes: true });
   const fileNames = rootItems.filter((i) => i.isFile()).map((i) => i.name);
+  const dirNames = new Set(rootItems.filter((i) => i.isDirectory()).map((i) => i.name.toLowerCase()));
   const lowerSet = new Set(fileNames.map((f) => f.toLowerCase()));
 
   const interestingConfigs = [
@@ -569,6 +641,10 @@ export function inspectExtractedDirectory(extractedDir: string, rootSubdir = '')
     'vite.config.js',
     'tsconfig.json',
     'index.html',
+    'server.js',
+    'server.ts',
+    'app.py',
+    'main.py',
   ];
 
   const detectedFiles = fileNames.filter((name) =>
@@ -579,7 +655,38 @@ export function inspectExtractedDirectory(extractedDir: string, rootSubdir = '')
   const hasPackageLock = lowerSet.has('package-lock.json');
   const hasRequirementsTxt = lowerSet.has('requirements.txt') || lowerSet.has('pyproject.toml');
   const hasDockerfile = lowerSet.has('dockerfile');
-  const hasIndexHtml = lowerSet.has('index.html');
+  const hasIndexHtml =
+    lowerSet.has('index.html') ||
+    fs.existsSync(path.join(targetDir, 'dist', 'index.html')) ||
+    fs.existsSync(path.join(targetDir, 'build', 'index.html'));
+
+  let frontendDetected = false;
+  let backendDetected = false;
+  let projectStructureValid = true;
+  const validationErrors: string[] = [];
+
+  for (const sub of ['frontend', 'client', 'web', 'ui']) {
+    if (dirNames.has(sub)) {
+      const subDir = path.join(targetDir, sub);
+      if (
+        fs.existsSync(path.join(subDir, 'package.json')) ||
+        fs.existsSync(path.join(subDir, 'index.html'))
+      ) {
+        frontendDetected = true;
+      }
+    }
+  }
+  for (const sub of ['backend', 'server', 'api']) {
+    if (dirNames.has(sub)) {
+      const subDir = path.join(targetDir, sub);
+      if (
+        fs.existsSync(path.join(subDir, 'package.json')) ||
+        fs.existsSync(path.join(subDir, 'requirements.txt'))
+      ) {
+        backendDetected = true;
+      }
+    }
+  }
 
   let runtimeType: ZipProjectInspection['runtimeType'] = 'nodejs';
   let detectedFramework = 'Node.js';
@@ -591,8 +698,44 @@ export function inspectExtractedDirectory(extractedDir: string, rootSubdir = '')
   if (hasPackageJson) {
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(targetDir, 'package.json'), 'utf8'));
+      if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) {
+        throw new Error('package.json root value must be a JSON object.');
+      }
       const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
       const scripts = pkg.scripts || {};
+
+      const hasNodeEntryFile = [
+        'server.js',
+        'server.mjs',
+        'server.cjs',
+        'index.js',
+        'app.js',
+        'main.js',
+        'server.ts',
+        'src/server.ts',
+        'index.ts',
+        'src/index.ts',
+        'dist/index.js',
+        'dist/server.js',
+      ].some((rel) => fs.existsSync(path.join(targetDir, rel)));
+
+      const hasFrontendDeps = Boolean(
+        deps.vite || deps.react || deps['react-dom'] || deps.next || deps.vue || deps['@angular/core'] || deps.svelte
+      );
+      const hasBackendDeps = Boolean(
+        deps.express ||
+          deps.fastify ||
+          deps.koa ||
+          deps.hono ||
+          deps['@nestjs/core'] ||
+          scripts.start?.includes('server') ||
+          scripts.start?.includes('tsx') ||
+          lowerSet.has('server.js') ||
+          lowerSet.has('server.ts')
+      );
+
+      if (hasFrontendDeps) frontendDetected = true;
+      if (hasBackendDeps) backendDetected = true;
 
       if (deps.next) {
         runtimeType = 'nextjs';
@@ -601,39 +744,77 @@ export function inspectExtractedDirectory(extractedDir: string, rootSubdir = '')
         suggestedStartCommand = scripts.start ? 'npm start' : 'npx next start -p $PORT';
         suggestedPort = 3000;
         instructions.push('Next.js detected. WAQAS CLOUD will install dependencies, run the production build, and start the Next.js server.');
-      } else if (deps.express || deps.fastify || deps.koa || scripts.start?.includes('server') || scripts.start?.includes('tsx')) {
+      } else if (hasBackendDeps) {
         runtimeType = 'nodejs';
+        backendDetected = true;
         detectedFramework = deps.vite || deps.react ? 'Full-Stack Node.js + React' : 'Node.js';
         suggestedBuildCommand = scripts.build ? 'npm run build' : '';
-        suggestedStartCommand = scripts.start ? 'npm start' : 'node server.js';
+        if (scripts.start) {
+          suggestedStartCommand = 'npm start';
+        } else {
+          const detectedEntry = ['server.js', 'server.ts', 'index.js', 'app.js', 'src/server.ts', 'src/index.ts'].find(
+            (rel) => fs.existsSync(path.join(targetDir, rel))
+          );
+          suggestedStartCommand = detectedEntry
+            ? detectedEntry.endsWith('.ts')
+              ? `tsx ${detectedEntry}`
+              : `node ${detectedEntry}`
+            : '';
+        }
         suggestedPort = 3000;
         instructions.push('Ensure your Node.js server binds to 0.0.0.0 and reads process.env.PORT.');
-      } else if (deps.vite || deps['react-scripts'] || deps.react) {
+      } else if (deps.vite || deps['react-scripts'] || deps.react || deps.vue || deps.svelte) {
         runtimeType = 'react';
-        detectedFramework = deps.vite ? 'React (Vite)' : deps['react-scripts'] ? 'React (Create React App)' : 'React';
+        frontendDetected = true;
+        detectedFramework = deps.vite ? 'React (Vite)' : deps['react-scripts'] ? 'React (Create React App)' : 'React / Frontend SPA';
         suggestedBuildCommand = scripts.build ? 'npm run build' : 'npx vite build';
         suggestedStartCommand = '';
         suggestedPort = 80;
-        instructions.push('Frontend SPA detected. WAQAS CLOUD builds static assets and serves them with Nginx inside an isolated container.');
+        instructions.push('Frontend SPA detected. WAQAS CLOUD builds static assets and serves them with isolated static HTTP routing.');
       } else {
         runtimeType = 'nodejs';
+        backendDetected = hasNodeEntryFile;
         detectedFramework = 'Node.js';
         suggestedBuildCommand = scripts.build ? 'npm run build' : '';
-        suggestedStartCommand = scripts.start ? 'npm start' : 'node index.js';
+        if (scripts.start) {
+          suggestedStartCommand = 'npm start';
+        } else {
+          const detectedEntry = ['server.js', 'server.ts', 'index.js', 'app.js', 'main.js', 'src/server.ts', 'src/index.ts'].find(
+            (rel) => fs.existsSync(path.join(targetDir, rel))
+          );
+          suggestedStartCommand = detectedEntry
+            ? detectedEntry.endsWith('.ts')
+              ? `tsx ${detectedEntry}`
+              : `node ${detectedEntry}`
+            : '';
+        }
         suggestedPort = 3000;
-        instructions.push('Make sure package.json has a valid "start" script or adjust the Start Command below.');
+        if (!suggestedStartCommand && !hasIndexHtml) {
+          projectStructureValid = false;
+          validationErrors.push(
+            'package.json has no "start" script and no server entrypoint (server.js, server.ts, index.js, or index.html) was found. Enter a Start Command or pick another Root Directory.'
+          );
+        } else {
+          instructions.push('Make sure package.json has a valid "start" script or adjust the Start Command below.');
+        }
       }
-    } catch {
-      instructions.push('package.json was found, but could not be parsed cleanly. Verify build and start commands manually.');
+    } catch (err: any) {
+      projectStructureValid = false;
+      validationErrors.push(
+        `package.json is invalid or unreadable (${err?.message || 'JSON parse error'}). Fix package.json syntax before deploying.`
+      );
+      instructions.push('package.json was found, but could not be parsed cleanly. Fix package.json or select another Root Directory.');
     }
   } else if (hasDockerfile) {
     runtimeType = 'dockerfile';
     detectedFramework = 'Dockerfile';
+    backendDetected = true;
     suggestedPort = 3000;
     instructions.push('Custom Dockerfile detected. Set the container port to match EXPOSE in your Dockerfile.');
   } else if (hasRequirementsTxt) {
     runtimeType = 'python';
     detectedFramework = 'Python';
+    backendDetected = true;
     suggestedBuildCommand = lowerSet.has('requirements.txt') ? 'pip install -r requirements.txt' : 'pip install .';
     let reqContent = '';
     if (lowerSet.has('requirements.txt')) {
@@ -651,26 +832,43 @@ export function inspectExtractedDirectory(extractedDir: string, rootSubdir = '')
       detectedFramework = 'Python (Django)';
       suggestedStartCommand = 'python manage.py runserver 0.0.0.0:8000';
     } else {
-      suggestedStartCommand = 'python app.py';
+      suggestedStartCommand = lowerSet.has('main.py') ? 'python3 main.py' : 'python3 app.py';
     }
     suggestedPort = 8000;
     instructions.push('Python project detected. Adjust the Start Command module path (e.g. main:app or app:app) if needed.');
   } else if (hasIndexHtml) {
     runtimeType = 'static';
+    frontendDetected = true;
     detectedFramework = 'HTML / CSS / JavaScript';
     suggestedBuildCommand = '';
     suggestedStartCommand = '';
     suggestedPort = 80;
-    instructions.push('Static HTML/CSS/JS project detected. Served via isolated Nginx container on port 80.');
+    instructions.push('Static HTML/CSS/JS project detected. Served via isolated HTTP server.');
   } else {
     runtimeType = 'static';
-    detectedFramework = 'Static Files';
+    detectedFramework = 'Unrecognized / Missing Entrypoint';
     suggestedPort = 80;
+    projectStructureValid = false;
+    const altRoots = subdirectories
+      .filter((s) => s !== '' && s !== rootSubdir && scoreProjectDirectory(path.resolve(extractedDir, s)) >= 50)
+      .slice(0, 4);
+    if (altRoots.length > 0) {
+      validationErrors.push(
+        `No package.json, Dockerfile, requirements.txt, or index.html found in "${rootSubdir || '/'}". Try selecting one of these detected folders in Root Directory: ${altRoots.map((r) => `./${r}`).join(', ')}.`
+      );
+    } else {
+      validationErrors.push(
+        'Missing project files: no package.json, index.html, requirements.txt, or Dockerfile was found in this archive directory.'
+      );
+    }
     instructions.push(
-      'No package.json, Dockerfile, or requirements.txt found in this root directory. Check if your app sits inside a subfolder and change Root Directory above.'
+      'No package.json, Dockerfile, requirements.txt, or index.html found in this root directory. Switch Root Directory above if your app sits in a subfolder.'
     );
   }
 
+  if (frontendDetected && backendDetected && detectedFiles.length > 0) {
+    instructions.push('Both frontend and backend project components were identified in this workspace.');
+  }
   if (hasDockerfile && runtimeType !== 'dockerfile') {
     instructions.push('Note: A Dockerfile is also present in this directory. Switch Runtime to "Dockerfile" if you prefer using it directly.');
   }
@@ -684,6 +882,11 @@ export function inspectExtractedDirectory(extractedDir: string, rootSubdir = '')
     hasPackageLock,
     hasRequirementsTxt,
     hasDockerfile,
+    hasIndexHtml,
+    frontendDetected,
+    backendDetected,
+    projectStructureValid,
+    validationErrors,
     suggestedBuildCommand,
     suggestedStartCommand,
     suggestedPort,

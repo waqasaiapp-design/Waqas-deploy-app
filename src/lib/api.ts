@@ -54,19 +54,35 @@ export async function apiFetch<T = any>(
   }
 
   const url = path.startsWith('http') ? path : `${API_BASE}${path}`;
-  const res = await fetch(url, {
-    ...options,
-    headers,
-    body,
-    credentials: 'include',
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers,
+      body,
+      credentials: 'include',
+    });
+  } catch (networkErr: any) {
+    throw new ApiError(
+      networkErr?.name === 'AbortError'
+        ? 'Request timed out waiting for the WAQAS CLOUD server.'
+        : 'Unable to reach the WAQAS CLOUD server. Check your internet connection or server status.',
+      0,
+      { code: 'NETWORK_ERROR', cause: networkErr?.message }
+    );
+  }
 
   const text = await res.text();
   let data: any = {};
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
-    data = { error: text || 'Unexpected server response' };
+    const trimmed = text.trim();
+    const isHtml = /^<!doctype html/i.test(trimmed) || /^<html/i.test(trimmed);
+    const cleaned = isHtml
+      ? `Server gateway returned HTTP ${res.status} (${res.statusText || 'unexpected HTML response'}). Please retry shortly.`
+      : trimmed.slice(0, 300) || `Unexpected server response (${res.status})`;
+    data = { error: cleaned };
   }
 
   if (!res.ok) {

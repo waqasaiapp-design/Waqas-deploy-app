@@ -234,7 +234,13 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
         if (!isAutoLaunch) {
           setInput(trimmed);
         }
-        setError(err instanceof ApiError ? err.message : 'AI assistant failed to process the request.');
+        const detail =
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error && err.message
+            ? err.message
+            : 'Unable to reach AI Assistant server. Please verify the server is running and try again.';
+        setError(detail);
       } finally {
         setSending(false);
       }

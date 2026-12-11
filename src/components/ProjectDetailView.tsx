@@ -317,7 +317,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                       <span>·</span>
                       <span>{envCount} env</span>
                     </div>
-                    {svc.service_url && (
+                    {svc.status === 'running' && svc.service_url && (
                       <div className="mt-2 inline-flex items-center gap-1 font-mono text-xs text-violet-400">
                         <span className="truncate">{svc.service_url}</span>
                         <ExternalLink className="h-3 w-3 shrink-0" />

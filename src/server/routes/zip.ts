@@ -1002,6 +1002,25 @@ router.post('/uploads/:id/configure', requireWriteRole, async (req: AuthRequest,
     }
 
     resolveSubdirWithin(uploadRow.extracted_dir, data.rootDirectory || '');
+    const structureInspection = inspectExtractedDirectory(uploadRow.extracted_dir, data.rootDirectory || '');
+
+    if (!structureInspection.projectStructureValid && !data.buildCommand && !data.startCommand) {
+      return res.status(400).json({
+        error:
+          structureInspection.validationErrors[0] ||
+          'Uploaded ZIP directory does not contain a valid runnable project (missing package.json, index.html, requirements.txt, or Dockerfile).',
+      });
+    }
+    if (data.runtimeType === 'dockerfile' && !structureInspection.hasDockerfile) {
+      return res.status(400).json({
+        error: `Selected runtime is Dockerfile, but "${data.dockerfilePath || 'Dockerfile'}" was not found in root "./${data.rootDirectory || ''}".`,
+      });
+    }
+    if (data.runtimeType === 'static' && !structureInspection.hasIndexHtml && !data.startCommand) {
+      return res.status(400).json({
+        error: `Static runtime requires an index.html file in root "./${data.rootDirectory || ''}" (or a custom Start Command).`,
+      });
+    }
 
     let targetProjectId = data.projectId;
 
