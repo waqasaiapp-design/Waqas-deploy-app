@@ -234,7 +234,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
         if (!isAutoLaunch) {
           setInput(trimmed);
         }
-        setError(err instanceof ApiError ? err.message : 'AI assistant failed to process the request.');
+        setError(err instanceof Error && err.message ? err.message : 'AI assistant failed to process the request.');
       } finally {
         setSending(false);
       }

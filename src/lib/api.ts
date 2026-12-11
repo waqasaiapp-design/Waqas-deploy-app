@@ -54,19 +54,29 @@ export async function apiFetch<T = any>(
   }
 
   const url = path.startsWith('http') ? path : `${API_BASE}${path}`;
-  const res = await fetch(url, {
-    ...options,
-    headers,
-    body,
-    credentials: 'include',
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers,
+      body,
+      credentials: 'include',
+    });
+  } catch {
+    throw new ApiError('Cannot reach the server. Check your internet connection and try again.', 0);
+  }
 
   const text = await res.text();
   let data: any = {};
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
-    data = { error: text || 'Unexpected server response' };
+    const looksLikeHtml = /^\s*</.test(text);
+    data = {
+      error: looksLikeHtml
+        ? `Server returned an unexpected response (${res.status}). Please retry in a moment.`
+        : text || 'Unexpected server response',
+    };
   }
 
   if (!res.ok) {

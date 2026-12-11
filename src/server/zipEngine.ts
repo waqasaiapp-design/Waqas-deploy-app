@@ -422,13 +422,7 @@ export async function validateAndExtractZipFile(opts: {
     throw err;
   }
 
-  let rootSubdir = '';
-  const topEntries = fs
-    .readdirSync(extractedDir, { withFileTypes: true })
-    .filter((d) => d.name !== '__MACOSX' && d.name !== '.DS_Store');
-  if (topEntries.length === 1 && topEntries[0].isDirectory()) {
-    rootSubdir = topEntries[0].name;
-  }
+  const rootSubdir = detectProjectRoot(extractedDir);
 
   const storageZipPath =
     opts.storageLocationLabel ||
@@ -544,6 +538,47 @@ export function listCandidateSubdirectories(extractedDir: string): string[] {
   };
   walk(extractedDir, '', 0);
   return Array.from(candidates);
+}
+
+const PROJECT_MARKERS = [
+  'package.json',
+  'Dockerfile',
+  'requirements.txt',
+  'pyproject.toml',
+  'go.mod',
+  'pom.xml',
+  'Gemfile',
+  'composer.json',
+  'index.html',
+];
+const IGNORED_ENTRIES = new Set(['__MACOSX', '.DS_Store', 'Thumbs.db']);
+
+/** Finds the folder that actually holds the app (handles zips wrapped in one or more folders). */
+export function detectProjectRoot(extractedDir: string): string {
+  let current = '';
+  for (let depth = 0; depth < 4; depth++) {
+    const dir = current ? path.join(extractedDir, current) : extractedDir;
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !IGNORED_ENTRIES.has(e.name));
+    if (entries.some((e) => e.isFile() && PROJECT_MARKERS.includes(e.name))) return current;
+    const dirs = entries.filter((e) => e.isDirectory() && e.name !== 'node_modules' && !e.name.startsWith('.'));
+    if (dirs.length === 1 && entries.every((e) => e.isDirectory() || e.name.startsWith('.'))) {
+      current = current ? path.join(current, dirs[0].name) : dirs[0].name;
+      continue;
+    }
+    // Several folders: pick the single one holding a project marker, if unambiguous.
+    const candidates = dirs.filter((d) => {
+      try {
+        return fs
+          .readdirSync(path.join(dir, d.name), { withFileTypes: true })
+          .some((e) => e.isFile() && PROJECT_MARKERS.includes(e.name));
+      } catch {
+        return false;
+      }
+    });
+    if (candidates.length === 1) return current ? path.join(current, candidates[0].name) : candidates[0].name;
+    return current;
+  }
+  return current;
 }
 
 export function inspectExtractedDirectory(extractedDir: string, rootSubdir = ''): ZipProjectInspection {
