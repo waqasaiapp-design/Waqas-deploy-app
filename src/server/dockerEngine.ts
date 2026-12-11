@@ -787,7 +787,7 @@ export async function executeDeploymentJob(deploymentId: string): Promise<void> 
       [buildSucceeded ? 'succeeded' : 'failed', errMsg, logBuffer, deploymentId]
     );
     await dbExecute(
-      `UPDATE services SET status = 'failed', last_error = $1, updated_at = NOW() WHERE id = $2`,
+      `UPDATE services SET status = 'failed', service_url = NULL, last_error = $1, updated_at = NOW() WHERE id = $2`,
       [errMsg, service.id]
     );
   } finally {

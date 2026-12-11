@@ -987,6 +987,14 @@ router.post('/assist', async (req: AuthRequest, res) => {
   const serviceId = parsed.data.serviceId || null;
   const projectId = parsed.data.projectId || null;
 
+  if (!isGeminiConfigured()) {
+    return res.status(503).json({
+      code: 'GEMINI_KEY_MISSING',
+      error:
+        'AI service is unavailable: GEMINI_API_KEY is not configured on this server. Add GEMINI_API_KEY in your hosting environment variables (e.g. Railway Service -> Variables or AI Studio Settings > Secrets) and redeploy.',
+    });
+  }
+
   try {
     let scopedService: Record<string, any> | null = null;
     if (serviceId) {

@@ -57,11 +57,17 @@ async function resolveRunningServicePort(serviceId: string): Promise<{
 
 function rewriteRootRelativeHtml(html: string, serviceId: string): string {
   const prefix = `/apps/${serviceId}`;
-  // Rewrite root-relative src="/...", href="/...", action="/...", poster="/..." (skip "//" and "/apps/")
-  return html.replace(
-    /\b(src|href|action|poster)=(["'])\/(?!\/|apps\/)([^"']*)\2/gi,
+  // Rewrite root-relative HTML attributes src="/...", href="/...", action="/...", poster="/...", data-src="/..." (skip "//" and "/apps/")
+  let out = html.replace(
+    /\b(src|href|action|poster|data-src)=(["'])\/(?!\/|apps\/)([^"']*)\2/gi,
     (_m, attr, quote, rest) => `${attr}=${quote}${prefix}/${rest}${quote}`
   );
+  // Rewrite root-relative CSS url(/...) references inside inline style blocks/attributes
+  out = out.replace(
+    /url\(\s*(["']?)\/(?!\/|apps\/)([^"')]+)\1\s*\)/gi,
+    (_m, quote, rest) => `url(${quote}${prefix}/${rest}${quote})`
+  );
+  return out;
 }
 
 function forwardToTargetPort(
@@ -83,9 +89,16 @@ function forwardToTargetPort(
       : req.ip;
   }
 
-  const wantsHtml = typeof req.headers.accept === 'string' && req.headers.accept.includes('text/html');
-  if (rewriteHtmlPaths && wantsHtml && (req.method === 'GET' || req.method === 'HEAD')) {
-    // Request uncompressed HTML so attribute rewriting works cleanly without extra decompression overhead
+  const cleanPathOnly = targetPath.split('?')[0];
+  const extMatch = cleanPathOnly.match(/\.([A-Za-z0-9]+)$/);
+  const ext = extMatch ? extMatch[1].toLowerCase() : '';
+  const likelyHtml =
+    (typeof req.headers.accept === 'string' && req.headers.accept.includes('text/html')) ||
+    !ext ||
+    ext === 'html' ||
+    ext === 'htm';
+  if (rewriteHtmlPaths && likelyHtml && (req.method === 'GET' || req.method === 'HEAD')) {
+    // Request uncompressed HTML so attribute rewriting works cleanly even for Accept: */* clients
     headers['accept-encoding'] = 'identity';
   }
 
@@ -188,6 +201,7 @@ export function createAppProxyMiddleware() {
           return res
             .status(target.status === 'not_found' ? 404 : 503)
             .setHeader('Content-Type', 'text/html; charset=utf-8')
+            .setHeader('Cache-Control', 'no-store')
             .send(
               `<!doctype html><html><body style="font-family:system-ui;background:#0B0F17;color:#E2E8F0;padding:32px">` +
                 `<h2>Service Unavailable</h2>` +

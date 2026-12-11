@@ -8,6 +8,7 @@ import os from 'os';
 import path from 'path';
 import { extractCrashSummary } from '../src/server/dockerEngine.ts';
 import { resolveLocalStartCommand } from '../src/server/localRuntime.ts';
+import { detectBestProjectRoot, inspectExtractedDirectory } from '../src/server/zipEngine.ts';
 
 async function runTests() {
   console.log('1. Testing password hashing (scrypt + timingSafeEqual)...');
@@ -73,6 +74,42 @@ async function runTests() {
     assert.deepStrictEqual(resolved, { mode: 'process', command: 'NODE_ENV=production tsx server.ts' });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  console.log('7. Testing ZIP root detection, frontend/backend identification & invalid structure detection...');
+  const zipTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'waqas-test-zip-'));
+  try {
+    fs.writeFileSync(path.join(zipTmpDir, 'README.md'), '# Repo notes');
+    const nestedAppDir = path.join(zipTmpDir, 'my-pos-app');
+    fs.mkdirSync(nestedAppDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(nestedAppDir, 'package.json'),
+      JSON.stringify({
+        name: 'my-pos-app',
+        scripts: { build: 'vite build', start: 'node server.js' },
+        dependencies: { express: '^4.21.0', react: '^19.0.0', vite: '^6.0.0' },
+      })
+    );
+    fs.writeFileSync(path.join(nestedAppDir, 'server.js'), 'console.log("hi");');
+    const detectedRoot = detectBestProjectRoot(zipTmpDir);
+    assert.strictEqual(detectedRoot, 'my-pos-app');
+    const insp = inspectExtractedDirectory(zipTmpDir, detectedRoot);
+    assert.strictEqual(insp.projectStructureValid, true);
+    assert.strictEqual(insp.frontendDetected, true);
+    assert.strictEqual(insp.backendDetected, true);
+    assert.strictEqual(insp.runtimeType, 'nodejs');
+
+    const invalidZipDir = fs.mkdtempSync(path.join(os.tmpdir(), 'waqas-test-invalid-'));
+    try {
+      fs.writeFileSync(path.join(invalidZipDir, 'notes.txt'), 'not an app');
+      const badInsp = inspectExtractedDirectory(invalidZipDir, '');
+      assert.strictEqual(badInsp.projectStructureValid, false);
+      assert.ok(badInsp.validationErrors.length > 0, 'Should report missing entrypoint error');
+    } finally {
+      fs.rmSync(invalidZipDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(zipTmpDir, { recursive: true, force: true });
   }
 
   console.log('All WAQAS CLOUD backend & security verification checks passed.');

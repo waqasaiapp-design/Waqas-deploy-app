@@ -62,8 +62,14 @@ export async function apiFetch<T = any>(
       body,
       credentials: 'include',
     });
-  } catch {
-    throw new ApiError('Cannot reach the server. Check your internet connection and try again.', 0);
+  } catch (networkErr: any) {
+    throw new ApiError(
+      networkErr?.name === 'AbortError'
+        ? 'Request timed out waiting for the WAQAS CLOUD server.'
+        : 'Unable to reach the WAQAS CLOUD server. Check your internet connection or server status.',
+      0,
+      { code: 'NETWORK_ERROR', cause: networkErr?.message }
+    );
   }
 
   const text = await res.text();
@@ -71,12 +77,12 @@ export async function apiFetch<T = any>(
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
-    const looksLikeHtml = /^\s*</.test(text);
-    data = {
-      error: looksLikeHtml
-        ? `Server returned an unexpected response (${res.status}). Please retry in a moment.`
-        : text || 'Unexpected server response',
-    };
+    const trimmed = text.trim();
+    const isHtml = /^<!doctype html/i.test(trimmed) || /^<html/i.test(trimmed);
+    const cleaned = isHtml
+      ? `Server gateway returned HTTP ${res.status} (${res.statusText || 'unexpected HTML response'}). Please retry shortly.`
+      : trimmed.slice(0, 300) || `Unexpected server response (${res.status})`;
+    data = { error: cleaned };
   }
 
   if (!res.ok) {

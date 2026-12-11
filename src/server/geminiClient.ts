@@ -84,6 +84,19 @@ function classifyGeminiError(err: unknown): GeminiApiError {
       'RESOURCE_EXHAUSTED'
     );
   }
+  if (
+    rawMessage.includes('fetch failed') ||
+    rawMessage.includes('ECONNREFUSED') ||
+    rawMessage.includes('ENOTFOUND') ||
+    rawMessage.includes('ETIMEDOUT') ||
+    rawMessage.includes('ECONNRESET')
+  ) {
+    return new GeminiApiError(
+      `AI service network unreachable (${rawMessage}). Check outbound network access or retry shortly.`,
+      503,
+      'AI_NETWORK_UNREACHABLE'
+    );
+  }
   return new GeminiApiError(`Gemini AI request failed: ${rawMessage}`, status >= 400 && status < 600 ? status : 502);
 }
 

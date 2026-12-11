@@ -304,6 +304,11 @@ export interface ZipInspection {
   hasPackageLock: boolean;
   hasRequirementsTxt: boolean;
   hasDockerfile: boolean;
+  hasIndexHtml?: boolean;
+  frontendDetected?: boolean;
+  backendDetected?: boolean;
+  projectStructureValid?: boolean;
+  validationErrors?: string[];
   suggestedBuildCommand: string;
   suggestedStartCommand: string;
   suggestedPort: number;
